@@ -33,6 +33,9 @@ public class GlobalExceptionHandler {
         if (e.getMessage() != null && e.getMessage().contains("uk_patient_date")) {
             return error(409, "You already have an appointment on this date");
         }
+        if (e.getMessage() != null && e.getMessage().contains("uq_agent_one_pending")) {
+            return error(409, "You already have a pending request for this doctor");
+        }
         return error(500, "Database error occurred");
     }
 

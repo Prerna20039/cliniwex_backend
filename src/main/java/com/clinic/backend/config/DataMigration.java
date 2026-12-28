@@ -26,10 +26,5 @@ public class DataMigration implements ApplicationRunner {
                 (rs, i) -> new Object[] { rs.getLong(1), rs.getString(2) })
             .forEach(row -> jdbc.update("UPDATE doctors SET password = ? WHERE id = ?",
                     encoder.encode((String) row[1]), row[0]));
-
-        jdbc.update("UPDATE queue q SET doctor_id = a.doctor_id FROM appointments a "
-                + "WHERE q.appointment_id = a.appointment_id AND q.doctor_id IS NULL");
-        jdbc.update("UPDATE queue q SET queue_date = a.appointment_date FROM appointments a "
-                + "WHERE q.appointment_id = a.appointment_id AND q.queue_date IS NULL");
     }
 }
