@@ -1,176 +1,141 @@
 package com.clinic.backend.service;
 
-import java.time.LocalDateTime;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Optional;
-
-import org.springframework.stereotype.Service;
-
-import com.clinic.backend.dto.AnalyticsResponse;
-import com.clinic.backend.dto.DashboardResponse;
-import com.clinic.backend.dto.DoctorProfileResponse;
-import com.clinic.backend.dto.DoctorUpdateRequest;
-import com.clinic.backend.entity.Appointment;
+import com.clinic.backend.dto.*;
 import com.clinic.backend.entity.Doctor;
-import com.clinic.backend.entity.Queue;
 import com.clinic.backend.repository.AppointmentRepository;
 import com.clinic.backend.repository.DoctorRepository;
 import com.clinic.backend.repository.QueueRepository;
+import com.clinic.backend.security.JwtService;
+import com.clinic.backend.security.Role;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.time.Clock;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
 
 @Service
 public class DoctorService {
 
+    public record DoctorLogin(String token, Long doctorId, String name, String email) {}
+    public record PublicDoctor(Long id, String name, String specialty, boolean isLive) {}
+
     private final DoctorRepository doctorRepository;
     private final AppointmentRepository appointmentRepository;
     private final QueueRepository queueRepository;
+    private final PasswordEncoder passwordEncoder;
+    private final JwtService jwtService;
+    private final Clock clock;
 
-    public DoctorService(
-            DoctorRepository doctorRepository,
-            AppointmentRepository appointmentRepository,
-            QueueRepository queueRepository) {
-
+    public DoctorService(DoctorRepository doctorRepository,
+                         AppointmentRepository appointmentRepository,
+                         QueueRepository queueRepository,
+                         PasswordEncoder passwordEncoder,
+                         JwtService jwtService,
+                         Clock clock) {
         this.doctorRepository = doctorRepository;
         this.appointmentRepository = appointmentRepository;
         this.queueRepository = queueRepository;
+        this.passwordEncoder = passwordEncoder;
+        this.jwtService = jwtService;
+        this.clock = clock;
     }
 
-    // ================= REGISTER DOCTOR =================
-    public String registerDoctor(
-            String name,
-            String email,
-            String password,
-            String specialty,
-            String phone) {
-
+    public String registerDoctor(String name, String email, String password,
+                                 String specialty, String phone) {
         if (doctorRepository.existsByEmail(email)) {
-            return "Email already exists";
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Email already exists");
         }
-
+        if (password == null || password.length() < 6) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Password must be at least 6 characters");
+        }
         Doctor doctor = new Doctor();
         doctor.setName(name);
         doctor.setEmail(email);
-        doctor.setPassword(password);
+        doctor.setPassword(passwordEncoder.encode(password));
         doctor.setSpecialty(specialty);
         doctor.setPhone(phone);
-        doctor.setCreatedAt(LocalDateTime.now());
-
+        doctor.setCreatedAt(LocalDateTime.now(clock));
         doctorRepository.save(doctor);
-
         return "Doctor Registered Successfully";
     }
 
-    // ================= LOGIN DOCTOR =================
-    public String loginDoctor(String email, String password) {
-
-        Doctor doctor = doctorRepository.findByEmail(email).orElse(null);
-
-        if (doctor == null) {
-            return "Doctor not found";
-        }
-
-        if (!doctor.getPassword().equals(password)) {
-            return "Invalid Password";
-        }
-
-        return "Login Successful";
+    public DoctorLogin loginDoctor(String email, String password) {
+        Doctor doctor = doctorRepository.findByEmail(email)
+                .filter(d -> password != null && passwordEncoder.matches(password, d.getPassword()))
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.UNAUTHORIZED, "Invalid email or password"));
+        return new DoctorLogin(
+                jwtService.generate(doctor.getId(), Role.DOCTOR, doctor.getEmail()),
+                doctor.getId(), doctor.getName(), doctor.getEmail());
     }
 
-    // ================= GET QUEUE =================
-    public List<Queue> getQueue() {
-        return queueRepository.findByStatusInOrderByTokenNumberAsc(
-                List.of("WAITING", "IN_PROGRESS"));
+    public List<PublicDoctor> listPublic() {
+        return doctorRepository.findAll().stream()
+                .map(d -> new PublicDoctor(d.getId(), d.getName(), d.getSpecialty(),
+                        Boolean.TRUE.equals(d.getIsLive())))
+                .toList();
     }
 
-    // ================= DASHBOARD STATS =================
-    public DashboardResponse getDashboardStats() {
-
-        long totalAppointments = appointmentRepository.count();
-        long pendingAppointments = appointmentRepository.countByStatus("PENDING");
-        long acceptedAppointments = appointmentRepository.countByStatus("ACCEPTED");
-        long completedAppointments = appointmentRepository.countByStatus("COMPLETED");
-        long cancelledAppointments = appointmentRepository.countByStatus("CANCELLED");
-
-        long waiting = queueRepository.countByStatus("WAITING");
-        long inProgress = queueRepository.countByStatus("IN_PROGRESS");
-
-        long patientsInQueue = waiting + inProgress;
-
-        return new DashboardResponse(
-                totalAppointments,
-                pendingAppointments,
-                acceptedAppointments,
-                completedAppointments,
-                cancelledAppointments,
-                patientsInQueue);
+    @Transactional
+    public boolean toggleLive(Long doctorId) {
+        Doctor doctor = doctor(doctorId);
+        boolean live = !Boolean.TRUE.equals(doctor.getIsLive());
+        doctor.setIsLive(live);
+        doctorRepository.save(doctor);
+        return live;
     }
 
-    // ================= CALL NEXT PATIENT =================
-    public String callNextPatient() {
-
-        Optional<Queue> currentPatient =
-                queueRepository.findByStatus("IN_PROGRESS");
-
-        if (currentPatient.isPresent()) {
-            return "Patient already in consultation";
-        }
-
-        Optional<Queue> nextPatient =
-                queueRepository.findFirstByStatusOrderByTokenNumberAsc("WAITING");
-
-        if (nextPatient.isEmpty()) {
-            return "No patients waiting";
-        }
-
-        Queue queue = nextPatient.get();
-        queue.setStatus("IN_PROGRESS");
-        queueRepository.save(queue);
-
-        return "Patient moved to consultation";
+    public DashboardResponse getDashboardStats(Long doctorId) {
+        LocalDate today = LocalDate.now(clock);
+        DashboardResponse response = new DashboardResponse(
+                appointmentRepository.countByDoctorId(doctorId),
+                appointments(doctorId, "PENDING"),
+                appointments(doctorId, "ACCEPTED"),
+                appointments(doctorId, "COMPLETED"),
+                appointments(doctorId, "CANCELLED"),
+                queueRepository.countByDoctorIdAndQueueDateAndStatus(doctorId, today, "WAITING")
+                        + queueRepository.countByDoctorIdAndQueueDateAndStatus(doctorId, today, "IN_PROGRESS"));
+        response.setLive(Boolean.TRUE.equals(doctor(doctorId).getIsLive()));
+        return response;
     }
 
-    // ================= COMPLETE CONSULTATION =================
-    public String completeConsultation(Long queueId) {
-
-        Queue queue = queueRepository.findById(queueId).orElse(null);
-
-        if (queue == null) {
-            return "Queue record not found";
-        }
-
-        if (!"IN_PROGRESS".equals(queue.getStatus())) {
-            return "Only IN_PROGRESS patient can be completed";
-        }
-
-        queue.setStatus("DONE");
-        queueRepository.save(queue);
-
-        Appointment appointment = appointmentRepository
-                .findById(queue.getAppointmentId())
-                .orElse(null);
-
-        if (appointment != null) {
-            appointment.setStatus("COMPLETED");
-            appointmentRepository.save(appointment);
-        }
-
-        return "Consultation completed successfully";
+    public Map<String, Long> getQueueStats(Long doctorId) {
+        LocalDate today = LocalDate.now(clock);
+        return Map.of(
+                "waiting", queueRepository.countByDoctorIdAndQueueDateAndStatus(doctorId, today, "WAITING"),
+                "inProgress", queueRepository.countByDoctorIdAndQueueDateAndStatus(doctorId, today, "IN_PROGRESS"),
+                "completed", queueRepository.countByDoctorIdAndQueueDateAndStatus(doctorId, today, "DONE"));
     }
 
-    // ================= QUEUE STATS =================
-    public Map<String, Long> getQueueStats() {
-
-        Map<String, Long> stats = new HashMap<>();
-
-        stats.put("waiting", queueRepository.countByStatus("WAITING"));
-        stats.put("inProgress", queueRepository.countByStatus("IN_PROGRESS"));
-        stats.put("completed", queueRepository.countByStatus("DONE"));
-
-        return stats;
+    public AnalyticsResponse getAnalytics(Long doctorId) {
+        LocalDate today = LocalDate.now(clock);
+        return new AnalyticsResponse(
+                appointmentRepository.countByDoctorId(doctorId),
+                appointments(doctorId, "PENDING"),
+                appointments(doctorId, "ACCEPTED"),
+                appointments(doctorId, "COMPLETED"),
+                appointments(doctorId, "CANCELLED"),
+                queueRepository.countByDoctorIdAndQueueDateAndStatus(doctorId, today, "WAITING"),
+                queueRepository.countByDoctorIdAndQueueDateAndStatus(doctorId, today, "IN_PROGRESS"),
+                queueRepository.countByDoctorIdAndStatus(doctorId, "DONE"),
+                queueRepository.countByDoctorId(doctorId));
     }
 
-    // ================= GET PROFILE (BY EMAIL) =================
+    private long appointments(Long doctorId, String status) {
+        return appointmentRepository.countByDoctorIdAndStatus(doctorId, status);
+    }
+
+    private Doctor doctor(Long id) {
+        return doctorRepository.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Doctor not found"));
+    }
+
     public DoctorProfileResponse getDoctorProfileByEmail(String email) {
 
         Doctor doctor = doctorRepository.findByEmail(email)
@@ -219,33 +184,5 @@ public class DoctorService {
         doctorRepository.save(doctor);
 
         return getDoctorProfileByEmail(email);
-    }
-
-    // ================= ANALYTICS =================
-    public AnalyticsResponse getAnalytics() {
-
-        long totalAppointments = appointmentRepository.count();
-        long pendingAppointments = appointmentRepository.countByStatus("PENDING");
-        long acceptedAppointments = appointmentRepository.countByStatus("ACCEPTED");
-        long completedAppointments = appointmentRepository.countByStatus("COMPLETED");
-        long cancelledAppointments = appointmentRepository.countByStatus("CANCELLED");
-
-        long waitingPatients = queueRepository.countByStatus("WAITING");
-        long inProgressPatients = queueRepository.countByStatus("IN_PROGRESS");
-        long completedConsultations = queueRepository.countByStatus("DONE");
-
-        long totalQueueEntries = queueRepository.count();
-
-        return new AnalyticsResponse(
-                totalAppointments,
-                pendingAppointments,
-                acceptedAppointments,
-                completedAppointments,
-                cancelledAppointments,
-                waitingPatients,
-                inProgressPatients,
-                completedConsultations,
-                totalQueueEntries
-        );
     }
 }

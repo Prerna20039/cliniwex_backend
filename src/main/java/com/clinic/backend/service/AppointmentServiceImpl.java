@@ -1,67 +1,70 @@
 package com.clinic.backend.service;
 
-import java.util.List;
-
-import org.springframework.stereotype.Service;
-
 import com.clinic.backend.dto.Patient.AppointmentRequest;
 import com.clinic.backend.entity.Appointment;
-import com.clinic.backend.entity.Queue;
 import com.clinic.backend.exception.DuplicateAppointmentException;
 import com.clinic.backend.repository.AppointmentRepository;
-import com.clinic.backend.repository.QueueRepository;
+import com.clinic.backend.repository.DoctorRepository;
+import com.clinic.backend.security.AuthUser;
+import com.clinic.backend.security.Role;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.time.Clock;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
 
 @Service
 public class AppointmentServiceImpl implements AppointmentService {
 
     private final AppointmentRepository repo;
-    private final QueueRepository queueRepo;
+    private final DoctorRepository doctors;
+    private final QueueService queueService;
+    private final Clock clock;
 
-    public AppointmentServiceImpl(
-            AppointmentRepository repo,
-            QueueRepository queueRepo) {
-
+    public AppointmentServiceImpl(AppointmentRepository repo,
+                                  DoctorRepository doctors,
+                                  QueueService queueService,
+                                  Clock clock) {
         this.repo = repo;
-        this.queueRepo = queueRepo;
+        this.doctors = doctors;
+        this.queueService = queueService;
+        this.clock = clock;
     }
 
     @Override
     public Appointment bookAppointment(Long patientId, AppointmentRequest request) {
-        // Prevent duplicate: check if patient already has appointment on this date
-        boolean exists = repo.existsByPatientIdAndAppointmentDate(
-                patientId,
-                request.getAppointmentDate());
-
-        if (exists) {
-            throw new DuplicateAppointmentException(
-                    "You already have an appointment on " + request.getAppointmentDate());
+        // Date and time come from the server: appointments are for today only
+        LocalDate today = LocalDate.now(clock);
+        if (repo.existsByPatientIdAndAppointmentDate(patientId, today)) {
+            throw new DuplicateAppointmentException("You already have an appointment on " + today);
         }
 
-        long count = repo.countByDoctorIdAndAppointmentDate(
-                request.getDoctorId(),
-                request.getAppointmentDate());
-
         Appointment appointment = new Appointment();
-
         appointment.setPatientId(patientId);
         appointment.setDoctorId(request.getDoctorId());
-        appointment.setAppointmentDate(request.getAppointmentDate());
-        appointment.setAppointmentTime(request.getAppointmentTime());
-
-        // Only keep this if Appointment has a reason field
-        // appointment.setReason(request.getReason());
-
+        appointment.setAppointmentDate(today);
+        appointment.setAppointmentTime(LocalTime.now(clock).truncatedTo(ChronoUnit.SECONDS));
         appointment.setStatus("PENDING");
-        appointment.setTokenNumber((int) count + 1);
-
+        // The token is assigned only when the doctor accepts
         return repo.save(appointment);
     }
 
     @Override
-    public void cancelAppointment(Long appointmentId) {
+    @Transactional
+    public void cancelAppointment(AuthUser user, Long appointmentId) {
         Appointment appointment = repo.findById(appointmentId)
-                .orElseThrow(() -> new RuntimeException("Appointment not found"));
-
+                .filter(a -> user.id().equals(
+                        user.role() == Role.PATIENT ? a.getPatientId() : a.getDoctorId()))
+                .orElseThrow(AppointmentServiceImpl::notFound);
+        if ("COMPLETED".equals(appointment.getStatus())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Appointment is already completed");
+        }
+        queueService.remove(appointmentId);
         appointment.setStatus("CANCELLED");
         repo.save(appointment);
     }
@@ -82,42 +85,30 @@ public class AppointmentServiceImpl implements AppointmentService {
     }
 
     @Override
-    public Appointment updateStatus(Long appointmentId, String status) {
-
+    @Transactional
+    public Appointment updateStatus(Long doctorId, Long appointmentId, String status) {
+        if (!"ACCEPTED".equals(status) && !"CANCELLED".equals(status)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Status must be ACCEPTED or CANCELLED");
+        }
+        // Lock first, so a double click cannot accept the same request twice
+        doctors.lockById(doctorId).orElseThrow(AppointmentServiceImpl::notFound);
         Appointment appt = repo.findById(appointmentId)
-                .orElseThrow(() -> new RuntimeException("Appointment not found"));
-
-        if (!status.equals("ACCEPTED")
-                && !status.equals("CANCELLED")) {
-
-            throw new RuntimeException(
-                    "Status must be ACCEPTED or CANCELLED");
+                .filter(a -> doctorId.equals(a.getDoctorId()))
+                .orElseThrow(AppointmentServiceImpl::notFound);
+        if (!"PENDING".equals(appt.getStatus())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Appointment is no longer pending");
         }
-
-        appt.setStatus(status);
-
         if ("ACCEPTED".equals(status)) {
-
-            int nextToken = 1;
-
-            Queue lastQueue = queueRepo
-                    .findTopByOrderByTokenNumberDesc()
-                    .orElse(null);
-
-            if (lastQueue != null) {
-                nextToken = lastQueue.getTokenNumber() + 1;
+            if (!LocalDate.now(clock).equals(appt.getAppointmentDate())) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Only today's requests can be accepted");
             }
-
-            appt.setTokenNumber(nextToken);
-
-            Queue queue = new Queue();
-            queue.setAppointmentId(appt.getAppointmentId());
-            queue.setTokenNumber(nextToken);
-            queue.setStatus("WAITING");
-
-            queueRepo.save(queue);
+            appt.setTokenNumber(queueService.enqueue(appt));
         }
-
+        appt.setStatus(status);
         return repo.save(appt);
+    }
+
+    private static ResponseStatusException notFound() {
+        return new ResponseStatusException(HttpStatus.NOT_FOUND, "Appointment not found");
     }
 }

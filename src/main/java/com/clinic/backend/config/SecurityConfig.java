@@ -1,9 +1,10 @@
 package com.clinic.backend.config;
 
 import com.clinic.backend.service.PatientDetailsService;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.AuthenticationProvider;
 import org.springframework.security.authentication.dao.DaoAuthenticationProvider;
@@ -14,75 +15,36 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 
 @Configuration
 @EnableWebSecurity
 public class SecurityConfig {
 
-    @Autowired
-    private JwtAuthenticationFilter jwtAuthFilter;
-
-    @Autowired
-    private PatientDetailsService patientDetailsService;
-
     @Bean
-    public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
-
+    public SecurityFilterChain securityFilterChain(HttpSecurity http,
+                                                   JwtAuthenticationFilter jwtFilter) throws Exception {
         http
             .cors(cors -> {})
             .csrf(csrf -> csrf.disable())
+            .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+            .exceptionHandling(e -> e.authenticationEntryPoint(
+                    new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))
+            // Everything is closed unless listed here. Order matters: specific rules first.
             .authorizeHttpRequests(auth -> auth
-
-                // Public authentication endpoints
-                .requestMatchers(
-                    "/api/patient/login",
-                    "/api/patient/register",
-                    "/api/doctors/login",
-                    "/api/doctors/register"
-                ).permitAll()
-
-                // Public patient dashboard endpoints (no JWT needed)
-                .requestMatchers(
-                    "/api/patient/stats",
-                    "/api/patient/profile",
-                    "/api/patient/queue-status",
-                    "/api/patient/visits",
-                    "/api/patient/appointments"
-                ).permitAll()
-
-                // Public queue endpoints
-                .requestMatchers(
-            "/api/queue/status/**",
-                    "/api/queue/join/**"
-                ).permitAll()
-
-                .requestMatchers("/api/doctors/**").permitAll()
-
-                .requestMatchers("/api/agent/**").permitAll()
-
-                // Public doctor appointment endpoints
-                .requestMatchers(
-                    "/api/appointments/doctors/**"
-                ).permitAll()
-                    
-                .requestMatchers(
-                "/auth/**",
-                "/ws/**",
-                "/ws",
-                "/test/**"
-                ).permitAll()
-                
-
-                // Everything else requires JWT authentication
-                .anyRequest().authenticated()
-            )
-            .sessionManagement(session ->
-                session.sessionCreationPolicy(SessionCreationPolicy.STATELESS)
-            )
-            .authenticationProvider(authenticationProvider())
-            .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class);
-
+                .requestMatchers(HttpMethod.POST,
+                        "/api/patient/login", "/api/patient/register",
+                        "/api/doctors/login", "/api/doctors/register").permitAll()
+                .requestMatchers(HttpMethod.GET, "/api/doctors/public").permitAll()
+                // WebSocket identity is checked on STOMP CONNECT (see StompAuthInterceptor)
+                .requestMatchers("/ws/**", "/error").permitAll()
+                .requestMatchers("/api/doctors/**", "/api/appointments/doctor/**",
+                        "/api/appointments/*/status").hasRole("DOCTOR")
+                .requestMatchers("/api/appointments/book", "/api/appointments/my",
+                        "/api/patient/**", "/api/queue/**", "/api/agent/**").hasRole("PATIENT")
+                .anyRequest().authenticated())
+            .addFilterBefore(jwtFilter, UsernamePasswordAuthenticationFilter.class);
         return http.build();
     }
 
@@ -92,19 +54,16 @@ public class SecurityConfig {
     }
 
     @Bean
-    public AuthenticationProvider authenticationProvider() {
-
-        DaoAuthenticationProvider authProvider = new DaoAuthenticationProvider();
-        authProvider.setUserDetailsService(patientDetailsService);
-        authProvider.setPasswordEncoder(passwordEncoder());
-
-        return authProvider;
+    public AuthenticationProvider authenticationProvider(PatientDetailsService users,
+                                                         PasswordEncoder encoder) {
+        DaoAuthenticationProvider provider = new DaoAuthenticationProvider();
+        provider.setUserDetailsService(users);
+        provider.setPasswordEncoder(encoder);
+        return provider;
     }
 
     @Bean
-    public AuthenticationManager authenticationManager(
-            AuthenticationConfiguration config) throws Exception {
-
+    public AuthenticationManager authenticationManager(AuthenticationConfiguration config) throws Exception {
         return config.getAuthenticationManager();
     }
 }

@@ -23,6 +23,7 @@ public class Patient {
 
     private String email;
 
+    @com.fasterxml.jackson.annotation.JsonIgnore
     private String password;
 
     // Getters and Setters

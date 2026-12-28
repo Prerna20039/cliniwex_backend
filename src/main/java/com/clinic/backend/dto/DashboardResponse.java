@@ -48,4 +48,15 @@ public class DashboardResponse {
     public long getPatientsInQueue() {
         return patientsInQueue;
     }
+
+    private boolean isLive;
+
+    @com.fasterxml.jackson.annotation.JsonProperty("isLive")
+    public boolean isLive() {
+        return isLive;
+    }
+
+    public void setLive(boolean live) {
+        this.isLive = live;
+    }
 }

@@ -2,8 +2,10 @@ package com.clinic.backend.exception;
 
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.AuthenticationException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.Map;
 
@@ -12,24 +14,30 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(DuplicateAppointmentException.class)
     public ResponseEntity<?> handleDuplicate(DuplicateAppointmentException e) {
-        return ResponseEntity.status(409).body(Map.of(
-            "success", false,
-            "message", e.getMessage()
-        ));
+        return error(409, e.getMessage());
+    }
+
+    @ExceptionHandler(ResponseStatusException.class)
+    public ResponseEntity<?> handleStatus(ResponseStatusException e) {
+        return error(e.getStatusCode().value(), e.getReason());
+    }
+
+    @ExceptionHandler(AuthenticationException.class)
+    public ResponseEntity<?> handleBadLogin(AuthenticationException e) {
+        return error(401, "Invalid email or password");
     }
 
     // Fallback: catches database unique constraint violation
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<?> handleDataIntegrity(DataIntegrityViolationException e) {
         if (e.getMessage() != null && e.getMessage().contains("uk_patient_date")) {
-            return ResponseEntity.status(409).body(Map.of(
-                "success", false,
-                "message", "You already have an appointment on this date"
-            ));
+            return error(409, "You already have an appointment on this date");
         }
-        return ResponseEntity.status(500).body(Map.of(
-            "success", false,
-            "message", "Database error occurred"
-        ));
+        return error(500, "Database error occurred");
+    }
+
+    private static ResponseEntity<?> error(int status, String message) {
+        return ResponseEntity.status(status)
+                .body(Map.of("success", false, "message", String.valueOf(message)));
     }
 }

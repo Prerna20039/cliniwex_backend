@@ -22,6 +22,7 @@ public class Doctor {
     @Column(unique = true)
     private String email;
 
+    @com.fasterxml.jackson.annotation.JsonIgnore
     private String password;
 
     private String specialty;

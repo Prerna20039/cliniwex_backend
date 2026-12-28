@@ -1,249 +1,193 @@
 package com.clinic.backend.service;
 
-import java.util.List;
-import java.util.Map;
-import com.clinic.backend.entity.Queue;
-
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.messaging.simp.SimpMessagingTemplate;
-import org.springframework.stereotype.Service;
-
+import com.clinic.backend.dto.Patient.QueueResponse;
+import com.clinic.backend.dto.Patient.StatsResponse;
 import com.clinic.backend.entity.Appointment;
 import com.clinic.backend.entity.Queue;
 import com.clinic.backend.repository.AppointmentRepository;
+import com.clinic.backend.repository.DoctorRepository;
 import com.clinic.backend.repository.QueueRepository;
-import com.clinic.backend.dto.Patient.QueueResponse;
-import com.clinic.backend.dto.Patient.StatsResponse;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.time.Clock;
+import java.time.LocalDate;
+import java.util.List;
 
 @Service
 public class QueueServiceImpl implements QueueService {
 
-    private final QueueRepository queueRepository;
-    private final AppointmentRepository appointmentRepository;
+    private static final int MINUTES_PER_PATIENT = 10;
 
-    private static final int AVG_TREATMENT_TIME_MINUTES = 15;
+    private final QueueRepository queues;
+    private final AppointmentRepository appointments;
+    private final DoctorRepository doctors;
+    private final ApplicationEventPublisher events;
+    private final Clock clock;
 
-    @Autowired
-    private SimpMessagingTemplate messagingTemplate;
-
-    public QueueServiceImpl(
-            QueueRepository queueRepository,
-            AppointmentRepository appointmentRepository) {
-
-        this.queueRepository = queueRepository;
-        this.appointmentRepository = appointmentRepository;
+    public QueueServiceImpl(QueueRepository queues,
+                            AppointmentRepository appointments,
+                            DoctorRepository doctors,
+                            ApplicationEventPublisher events,
+                            Clock clock) {
+        this.queues = queues;
+        this.appointments = appointments;
+        this.doctors = doctors;
+        this.events = events;
+        this.clock = clock;
     }
 
-    // =========================
-    // GET QUEUE (DOCTOR BASED)
-    // =========================
     @Override
     public List<Queue> getQueue(Long doctorId) {
-        return queueRepository
-                .findByDoctorIdAndStatusInOrderByTokenNumberAsc(
-                        doctorId,
-                        List.of("WAITING", "IN_PROGRESS")
-                );
+        return queues.findByDoctorIdAndQueueDateAndStatusInOrderByTokenNumberAsc(
+                doctorId, today(), List.of("IN_PROGRESS", "WAITING"));
     }
 
-    // =========================
-    // CALL NEXT PATIENT
-    // =========================
     @Override
-        public Queue callNextPatient(Long doctorId) {
+    @Transactional
+    public int enqueue(Appointment appointment) {
+        Long doctorId = appointment.getDoctorId();
+        lock(doctorId);
+        int token = queues.findFirstByDoctorIdAndQueueDateOrderByTokenNumberDesc(doctorId, today())
+                .map(q -> q.getTokenNumber() + 1)
+                .orElse(1);
 
-        Queue current = queueRepository
-                .findFirstByDoctorIdAndStatus(
-                        doctorId,
-                        "IN_PROGRESS"
-                )
-                .orElse(null);
+        Queue entry = new Queue();
+        entry.setAppointmentId(appointment.getAppointmentId());
+        entry.setDoctorId(doctorId);
+        entry.setQueueDate(today());
+        entry.setTokenNumber(token);
+        entry.setStatus("WAITING");
+        queues.save(entry);
 
-        if (current != null) {
-                throw new RuntimeException(
-                        "Already a patient in consultation"
-                );
+        events.publishEvent(new QueueChanged(doctorId, null));
+        return token;
+    }
+
+    @Override
+    @Transactional
+    public void remove(Long appointmentId) {
+        queues.findByAppointmentId(appointmentId).ifPresent(entry -> {
+            lock(entry.getDoctorId());
+            if ("IN_PROGRESS".equals(entry.getStatus())) {
+                throw conflict("Consultation is already in progress");
+            }
+            entry.setStatus("CANCELLED");
+            queues.save(entry);
+            Long patientId = appointments.findById(appointmentId)
+                    .map(Appointment::getPatientId).orElse(null);
+            events.publishEvent(new QueueChanged(entry.getDoctorId(), patientId));
+        });
+    }
+
+    @Override
+    @Transactional
+    public Queue callNextPatient(Long doctorId) {
+        lock(doctorId);
+        if (queues.countByDoctorIdAndQueueDateAndStatus(doctorId, today(), "IN_PROGRESS") > 0) {
+            throw conflict("Already a patient in consultation");
         }
-
-        Queue next = queueRepository
-                .findFirstByDoctorIdAndStatusOrderByTokenNumberAsc(
-                        doctorId,
-                        "WAITING"
-                )
-                .orElseThrow(() ->
-                        new RuntimeException(
-                                "No waiting patients"
-                        ));
-
+        Queue next = queues
+                .findFirstByDoctorIdAndQueueDateAndStatusOrderByTokenNumberAsc(doctorId, today(), "WAITING")
+                .orElseThrow(() -> conflict("No waiting patients"));
         next.setStatus("IN_PROGRESS");
+        queues.save(next);
+        events.publishEvent(new QueueChanged(doctorId, null));
+        return next;
+    }
 
-        Queue savedQueue = queueRepository.save(next);
-
-        // TEMP TEST
-        Appointment appointment = appointmentRepository
-                .findById(savedQueue.getAppointmentId())
-                .orElse(null);
-
-        if (appointment != null) {
-        sendPatientStatsUpdate(
-                appointment.getPatientId()
-        );
-        }
-
-        return savedQueue;
-        }
-    // =========================
-    // QUEUE STATUS
-    // =========================
     @Override
-    public QueueResponse getQueueStatus(Long appointmentId) {
+    @Transactional
+    public Queue completeConsultation(Long doctorId, Long queueId) {
+        lock(doctorId);
+        Queue entry = queues.findById(queueId)
+                .filter(q -> doctorId.equals(q.getDoctorId()))
+                .orElseThrow(() -> notFound("Queue entry not found"));
+        if (!"IN_PROGRESS".equals(entry.getStatus())) {
+            throw conflict("Only the patient in consultation can be completed");
+        }
+        entry.setStatus("DONE");
+        queues.save(entry);
 
-        Queue queue = queueRepository
-                .findByAppointmentId(appointmentId)
-                .orElseThrow(() -> new RuntimeException("Queue record not found"));
+        Long patientId = null;
+        Appointment appointment = appointments.findById(entry.getAppointmentId()).orElse(null);
+        if (appointment != null) {
+            appointment.setStatus("COMPLETED");
+            appointments.save(appointment);
+            patientId = appointment.getPatientId();
+        }
+        events.publishEvent(new QueueChanged(doctorId, patientId));
+        return entry;
+    }
 
-        Queue current = queueRepository
-                .findFirstByDoctorIdAndStatus(
-                        queue.getDoctorId(),
-                        "IN_PROGRESS"
-                )
-                .orElse(queue);
+    @Override
+    public QueueResponse getQueueStatus(Long patientId, Long appointmentId) {
+        appointments.findById(appointmentId)
+                .filter(a -> patientId.equals(a.getPatientId()))
+                .orElseThrow(() -> notFound("Appointment not found"));
+        Queue entry = queues.findByAppointmentId(appointmentId)
+                .orElseThrow(() -> notFound("Not in the queue yet"));
 
-        int position = queue.getTokenNumber() - current.getTokenNumber();
-
+        int ahead = ahead(entry);
         QueueResponse response = new QueueResponse();
-
-        response.setTokenNumber(queue.getTokenNumber());
-        response.setCurrentToken(current.getTokenNumber());
-        response.setPosition(Math.max(position, 0));
-        response.setStatus(queue.getStatus());
-        response.setEstimatedWaitingTime(Math.max(position, 0) * 10 + " mins");
-
+        response.setTokenNumber(entry.getTokenNumber());
+        response.setCurrentToken(currentToken(entry.getDoctorId()));
+        response.setPosition(ahead);
+        response.setStatus(entry.getStatus());
+        response.setEstimatedWaitingTime(ahead * MINUTES_PER_PATIENT + " mins");
         return response;
     }
 
-@Override
-public Queue completeConsultation(Long appointmentId) {
-
-    Queue queue = queueRepository
-            .findByAppointmentId(appointmentId)
-            .orElseThrow(() ->
-                    new RuntimeException(
-                            "Queue not found for appointment "
-                                    + appointmentId
-                    ));
-
-    Appointment appointment =
-            appointmentRepository
-                    .findById(appointmentId)
-                    .orElseThrow(() ->
-                            new RuntimeException(
-                                    "Appointment not found: "
-                                            + appointmentId
-                            ));
-
-    queue.setStatus("DONE");
-
-    appointment.setStatus("COMPLETED");
-
-    appointmentRepository.save(appointment);
-
-    Queue savedQueue =
-            queueRepository.save(queue);
-
-    notifyAllWaitingPatients(
-            queue.getDoctorId()
-    );
-
-    return savedQueue;
-}
-private void sendPatientStatsUpdate(Long patientId) {
-    try {
-        StatsResponse stats = getPatientStats(patientId);
-        System.out.println(
-            "Sending websocket update to patient: "
-            + patientId
-        );
-
-        messagingTemplate.convertAndSend(
-                "/topic/stats/" + patientId,
-                stats
-        );
-
-        
-
-    } catch (Exception e) {
-
-        System.out.println(
-                "Unable to send websocket update for patient "
-                        + patientId
-        );
+    /** All zeros when the patient has no active place in today's queue. */
+    @Override
+    public StatsResponse getPatientStats(Long patientId) {
+        StatsResponse response = new StatsResponse();
+        appointments.findByPatientIdAndAppointmentDate(patientId, today())
+                .filter(a -> "ACCEPTED".equals(a.getStatus()))
+                .flatMap(a -> queues.findByAppointmentId(a.getAppointmentId()))
+                .ifPresent(entry -> {
+                    int ahead = ahead(entry);
+                    response.setYourToken(entry.getTokenNumber());
+                    response.setCurrentToken(currentToken(entry.getDoctorId()));
+                    response.setPatientsAhead(ahead);
+                    response.setEstimatedWaitMinutes(ahead * MINUTES_PER_PATIENT);
+                });
+        return response;
     }
-}
-@Override
-public StatsResponse getPatientStats(Long patientId) {
-    Appointment appointment = appointmentRepository
-            .findFirstByPatientIdAndStatusOrderByAppointmentDateDesc(patientId, "ACCEPTED")
-            .orElseThrow(() -> new RuntimeException("No active appointment found"));
 
-    Queue patientQueue = queueRepository
-            .findByAppointmentId(appointment.getAppointmentId())
-            .orElseThrow(() -> new RuntimeException("Patient not in queue"));
-
-    Integer yourToken = patientQueue.getTokenNumber();
-
-   Integer currentToken = queueRepository
-        .findFirstByDoctorIdAndStatus(
-                patientQueue.getDoctorId(),
-                "IN_PROGRESS"
-        )
-        .map(Queue::getTokenNumber)
-        .orElseGet(() ->
-                queueRepository
-                        .findFirstByDoctorIdAndStatusOrderByTokenNumberAsc(
-                                patientQueue.getDoctorId(),
-                                "WAITING"
-                        )
-                        .map(Queue::getTokenNumber)
-                        .orElse(0)
-        );
-
-    Long patientsAhead = queueRepository
-            .countByStatusAndTokenNumberLessThan("WAITING", yourToken);
-
-    int estimatedWaitMinutes = patientsAhead.intValue() * 10;
-
-    StatsResponse response = new StatsResponse();
-    response.setYourToken(yourToken);
-    response.setCurrentToken(currentToken);
-    response.setPatientsAhead(patientsAhead.intValue());
-    response.setEstimatedWaitMinutes(estimatedWaitMinutes);
-
-    return response;
-}
-
-private void notifyAllWaitingPatients(Long doctorId) {
-
-    List<Queue> queues =
-            queueRepository
-                    .findByDoctorIdAndStatusInOrderByTokenNumberAsc(
-                            doctorId,
-                            List.of("WAITING", "IN_PROGRESS")
-                    );
-
-    for (Queue queue : queues) {
-
-        Appointment appointment =
-                appointmentRepository
-                        .findById(queue.getAppointmentId())
-                        .orElse(null);
-
-        if (appointment != null) {
-
-            sendPatientStatsUpdate(
-                    appointment.getPatientId()
-            );
+    private int ahead(Queue entry) {
+        if (!"WAITING".equals(entry.getStatus())) {
+            return 0;
         }
+        long waiting = queues.countByDoctorIdAndQueueDateAndStatusAndTokenNumberLessThan(
+                entry.getDoctorId(), today(), "WAITING", entry.getTokenNumber());
+        long inRoom = queues.countByDoctorIdAndQueueDateAndStatus(entry.getDoctorId(), today(), "IN_PROGRESS");
+        return (int) (waiting + inRoom);
     }
-}
+
+    private int currentToken(Long doctorId) {
+        return queues
+                .findFirstByDoctorIdAndQueueDateAndStatusOrderByTokenNumberAsc(doctorId, today(), "IN_PROGRESS")
+                .map(Queue::getTokenNumber)
+                .orElse(0);
+    }
+
+    private void lock(Long doctorId) {
+        doctors.lockById(doctorId).orElseThrow(() -> notFound("Doctor not found"));
+    }
+
+    private LocalDate today() {
+        return LocalDate.now(clock);
+    }
+
+    private static ResponseStatusException conflict(String message) {
+        return new ResponseStatusException(HttpStatus.CONFLICT, message);
+    }
+
+    private static ResponseStatusException notFound(String message) {
+        return new ResponseStatusException(HttpStatus.NOT_FOUND, message);
+    }
 }

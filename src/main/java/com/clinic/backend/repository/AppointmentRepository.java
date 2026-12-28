@@ -27,6 +27,12 @@ public interface AppointmentRepository
     // Dashboard counts
     long countByStatus(String status);
 
+    long countByDoctorId(Long doctorId);
+
+    long countByDoctorIdAndStatus(Long doctorId, String status);
+
+    Optional<Appointment> findByPatientIdAndAppointmentDate(Long patientId, LocalDate appointmentDate);
+
     long countByDoctorIdAndAppointmentDate(
             Long doctorId,
             LocalDate appointmentDate);

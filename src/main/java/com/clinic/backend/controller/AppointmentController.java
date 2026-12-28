@@ -7,6 +7,8 @@ import com.clinic.backend.exception.DuplicateAppointmentException;
 import com.clinic.backend.repository.DoctorRepository;
 import com.clinic.backend.service.AppointmentService;
 import com.clinic.backend.util.SecurityUtils;
+import com.clinic.backend.security.AuthUser;
+import java.util.LinkedHashMap;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -27,98 +29,61 @@ public class AppointmentController {
         this.doctorRepository = doctorRepository;
     }
 
-    // ✅ BOOK APPOINTMENT (JWT + DOCTOR LIVE CHECK)
+    // Patient books for themself; the id comes from the token
     @PostMapping("/book")
     public ResponseEntity<?> bookAppointment(@RequestBody AppointmentRequest request) {
-        // JWT auth
-        Long patientId = SecurityUtils.getCurrentPatientId();
-
-        if (patientId == null) {
-            return ResponseEntity.status(401).body(Map.of(
-                "success", false,
-                "message", "User not authenticated"
-            ));
+        Doctor doctor = doctorRepository.findById(request.getDoctorId())
+                .orElse(null);
+        if (doctor == null) {
+            return ResponseEntity.status(404).body(Map.of("success", false, "message", "Doctor not found"));
+        }
+        if (!Boolean.TRUE.equals(doctor.getIsLive())) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(Map.of("success", false, "message", "Doctor is not live. Cannot book appointment."));
         }
 
-        try {
-            // Doctor live check (your partner's code)
-            Doctor doctor = doctorRepository.findById(request.getDoctorId())
-                    .orElseThrow(() -> new RuntimeException("Doctor not found"));
+        Appointment appointment =
+                appointmentService.bookAppointment(SecurityUtils.currentUserId(), request);
 
-            if (!doctor.getIsLive()) {
-                return ResponseEntity
-                        .status(HttpStatus.FORBIDDEN)
-                        .body(Map.of(
-                            "success", false,
-                            "message", "Doctor is not live. Cannot book appointment."
-                        ));
-            }
-
-            Appointment appointment = appointmentService.bookAppointment(patientId, request);
-
-            return ResponseEntity.ok(Map.of(
-                "success", true,
-                "message", "Appointment booked successfully",
-                "appointmentId", appointment.getAppointmentId(),
-                "tokenNumber", appointment.getTokenNumber()
-            ));
-
-        } catch (DuplicateAppointmentException e) {
-            return ResponseEntity.status(409).body(Map.of(
-                "success", false,
-                "message", e.getMessage()
-            ));
-        } catch (RuntimeException e) {
-            return ResponseEntity.badRequest().body(Map.of(
-                "success", false,
-                "message", e.getMessage()
-            ));
-        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("success", true);
+        body.put("message", "Request sent. You get a token when the doctor accepts.");
+        body.put("appointmentId", appointment.getAppointmentId());
+        return ResponseEntity.ok(body);
     }
 
-    // ✅ GET MY APPOINTMENTS (JWT)
     @GetMapping("/my")
-    public ResponseEntity<?> getMyAppointments() {
-        Long patientId = SecurityUtils.getCurrentPatientId();
-
-        if (patientId == null) {
-            return ResponseEntity.status(401).body(Map.of(
-                "success", false,
-                "message", "User not authenticated"
-            ));
-        }
-
-        List<Appointment> appointments = appointmentService.getMyAppointments(patientId);
-        return ResponseEntity.ok(appointments);
+    public List<Appointment> getMyAppointments() {
+        return appointmentService.getMyAppointments(SecurityUtils.currentUserId());
     }
 
-    // ✅ GET ALL APPOINTMENTS FOR DOCTOR
     @GetMapping("/doctor/{doctorId}")
-    public ResponseEntity<List<Appointment>> getAllAppointments(@PathVariable Long doctorId) {
-        return ResponseEntity.ok(appointmentService.getAllAppointments(doctorId));
+    public List<Appointment> getAllAppointments(@PathVariable Long doctorId) {
+        requireSelf(doctorId);
+        return appointmentService.getAllAppointments(doctorId);
     }
 
-    // ✅ GET PENDING APPOINTMENTS FOR DOCTOR
     @GetMapping("/doctor/{doctorId}/pending")
-    public ResponseEntity<List<Appointment>> getPendingAppointments(@PathVariable Long doctorId) {
-        return ResponseEntity.ok(appointmentService.getPendingAppointments(doctorId));
+    public List<Appointment> getPendingAppointments(@PathVariable Long doctorId) {
+        requireSelf(doctorId);
+        return appointmentService.getPendingAppointments(doctorId);
     }
 
-    // ✅ UPDATE APPOINTMENT STATUS
     @PutMapping("/{appointmentId}/status")
-    public ResponseEntity<Appointment> updateStatus(
-            @PathVariable Long appointmentId,
-            @RequestParam String status) {
-        return ResponseEntity.ok(appointmentService.updateStatus(appointmentId, status));
+    public Appointment updateStatus(@PathVariable Long appointmentId, @RequestParam String status) {
+        return appointmentService.updateStatus(SecurityUtils.currentUserId(), appointmentId, status);
     }
 
-    // ✅ CANCEL APPOINTMENT
     @PutMapping("/{appointmentId}/cancel")
     public ResponseEntity<?> cancelAppointment(@PathVariable Long appointmentId) {
-        appointmentService.cancelAppointment(appointmentId);
-        return ResponseEntity.ok(Map.of(
-            "success", true,
-            "message", "Appointment cancelled successfully"
-        ));
+        AuthUser user = SecurityUtils.currentUser();
+        appointmentService.cancelAppointment(user, appointmentId);
+        return ResponseEntity.ok(Map.of("success", true, "message", "Appointment cancelled successfully"));
+    }
+
+    private static void requireSelf(Long doctorId) {
+        if (!doctorId.equals(SecurityUtils.currentUserId())) {
+            throw new org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN, "Not your appointments");
+        }
     }
 }

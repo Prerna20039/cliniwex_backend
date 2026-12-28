@@ -1,5 +1,7 @@
 package com.clinic.backend.controller;
 
+import com.clinic.backend.util.SecurityUtils;
+
 import com.clinic.backend.dto.Patient.LoginRequest;
 import com.clinic.backend.dto.Patient.LoginResponse;
 import com.clinic.backend.dto.Patient.ProfileResponse;
@@ -51,57 +53,18 @@ public class PatientController {
         return ResponseEntity.ok(response);
     }
 
-    // GET /api/patient/profile?patientId=1
     @GetMapping("/profile")
-    public ResponseEntity<?> getProfile(@RequestParam(required = false) Long patientId) {
-        if (patientId == null) {
-            return ResponseEntity.badRequest()
-                .body(Map.of("error", "Patient ID is required"));
-        }
-
-        try {
-            ProfileResponse profile = patientService.getProfile(patientId);
-            return ResponseEntity.ok(profile);
-        } catch (RuntimeException e) {
-            return ResponseEntity.badRequest()
-                .body(Map.of("error", e.getMessage()));
-        }
+    public ProfileResponse getProfile() {
+        return patientService.getProfile(SecurityUtils.currentUserId());
     }
 
-    // PUT /api/patient/profile?patientId=1
     @PutMapping("/profile")
-    public ResponseEntity<?> updateProfile(
-            @RequestParam(required = false) Long patientId,
-            @Valid @RequestBody ProfileUpdateRequest request) {
-        
-        if (patientId == null) {
-            return ResponseEntity.badRequest()
-                .body(Map.of("error", "Patient ID is required"));
-        }
-
-        try {
-            ProfileResponse profile = patientService.updateProfile(patientId, request);
-            return ResponseEntity.ok(profile);
-        } catch (RuntimeException e) {
-            return ResponseEntity.badRequest()
-                .body(Map.of("error", e.getMessage()));
-        }
+    public ProfileResponse updateProfile(@Valid @RequestBody ProfileUpdateRequest request) {
+        return patientService.updateProfile(SecurityUtils.currentUserId(), request);
     }
 
-    // GET /api/patient/stats?patientId=1
     @GetMapping("/stats")
-    public ResponseEntity<?> getStats(@RequestParam(required = false) Long patientId) {
-        if (patientId == null) {
-            return ResponseEntity.badRequest()
-                .body(Map.of("error", "Patient ID is required"));
-        }
-
-        try {
-            StatsResponse stats = queueService.getPatientStats(patientId);
-            return ResponseEntity.ok(stats);
-        } catch (RuntimeException e) {
-            return ResponseEntity.badRequest()
-                .body(Map.of("error", e.getMessage()));
-        }
+    public StatsResponse getStats() {
+        return queueService.getPatientStats(SecurityUtils.currentUserId());
     }
 }

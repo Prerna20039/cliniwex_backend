@@ -22,6 +22,9 @@ public class Queue {
 
     private Integer tokenNumber;
 
+    // Token numbers restart for each doctor every day
+    private java.time.LocalDate queueDate;
+
     // WAITING, IN_PROGRESS, DONE
     private String status;
 
@@ -74,5 +77,13 @@ public class Queue {
 
     public LocalDateTime getCreatedAt() {
         return createdAt;
+    }
+
+    public java.time.LocalDate getQueueDate() {
+        return queueDate;
+    }
+
+    public void setQueueDate(java.time.LocalDate queueDate) {
+        this.queueDate = queueDate;
     }
 }

@@ -2,54 +2,45 @@ package com.clinic.backend.service;
 
 import com.clinic.backend.dto.Patient.AppointmentRequest;
 import com.clinic.backend.entity.AgentRequest;
-import com.clinic.backend.entity.Doctor;
 import com.clinic.backend.repository.AgentRequestRepository;
-import com.clinic.backend.repository.DoctorRepository;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
-import java.time.LocalTime;
-import java.util.List;
+import java.time.Clock;
+import java.time.LocalDate;
 
+/** Books waiting requests when a doctor goes live. Rule based: there is no AI here yet. */
 @Service
 public class AgentService {
 
-    @Autowired
-    private AgentRequestRepository agentRepo;
+    private final AgentRequestRepository agentRepo;
+    private final AppointmentService appointmentService;
+    private final Clock clock;
 
-    @Autowired
-    private AppointmentService appointmentService;
-
-    @Autowired
-    private DoctorRepository doctorRepo;
+    public AgentService(AgentRequestRepository agentRepo,
+                        AppointmentService appointmentService,
+                        Clock clock) {
+        this.agentRepo = agentRepo;
+        this.appointmentService = appointmentService;
+        this.clock = clock;
+    }
 
     public void processDoctorLive(Long doctorId) {
-
-        List<AgentRequest> requests =
-                agentRepo.findByDoctorIdAndStatus(doctorId, "PENDING");
-
-        for (AgentRequest req : requests) {
-            try {
-                AppointmentRequest appointmentRequest = new AppointmentRequest();
-                appointmentRequest.setDoctorId(doctorId);
-                appointmentRequest.setAppointmentDate(java.time.LocalDate.now());
-                appointmentRequest.setAppointmentTime(LocalTime.now());
-                
-
-                appointmentService.bookAppointment(
-                    req.getPatientId(),
-                    appointmentRequest
-                );
-
-                req.setStatus("BOOKED");
-                agentRepo.save(req);
-
-                System.out.println("Agent booked for patient: " + req.getPatientId());
-
-            } catch (Exception e) {
-                req.setStatus("FAILED");
-                agentRepo.save(req);
+        LocalDate today = LocalDate.now(clock);
+        for (AgentRequest req : agentRepo.findByDoctorIdAndStatus(doctorId, "PENDING")) {
+            // A request from an earlier day must not book someone today
+            if (req.getCreatedAt() == null || !req.getCreatedAt().toLocalDate().equals(today)) {
+                req.setStatus("EXPIRED");
+            } else {
+                try {
+                    AppointmentRequest booking = new AppointmentRequest();
+                    booking.setDoctorId(doctorId);
+                    appointmentService.bookAppointment(req.getPatientId(), booking);
+                    req.setStatus("BOOKED");
+                } catch (RuntimeException e) {
+                    req.setStatus("FAILED");
+                }
             }
+            agentRepo.save(req);
         }
     }
 }

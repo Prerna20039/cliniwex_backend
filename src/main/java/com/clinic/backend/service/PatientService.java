@@ -1,5 +1,8 @@
 package com.clinic.backend.service;
 
+import com.clinic.backend.security.JwtService;
+import com.clinic.backend.security.Role;
+
 import com.clinic.backend.dto.Patient.LoginResponse;
 import com.clinic.backend.dto.Patient.ProfileResponse;
 import com.clinic.backend.dto.Patient.ProfileUpdateRequest;
@@ -63,7 +66,7 @@ public class PatientService {
         PatientDetails patientDetails =
                 (PatientDetails) patientDetailsService.loadUserByUsername(email);
 
-        String jwtToken = jwtService.generateToken(patientDetails);
+        String jwtToken = jwtService.generate(patientDetails.getPatient().getId(), Role.PATIENT, patientDetails.getPatient().getEmail());
 
         return new LoginResponse(
                 jwtToken,
@@ -104,6 +107,11 @@ public class PatientService {
 
         // Update fields
         patient.setName(request.getName());
+        if (patientRepository.findByEmail(request.getEmail())
+                .filter(other -> !other.getId().equals(patientId)).isPresent()) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.CONFLICT, "Email already in use");
+        }
         patient.setEmail(request.getEmail());
         patient.setPhone(request.getPhone());
         patient.setAge(request.getAge());
