@@ -48,6 +48,8 @@ public class Appointment {
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }
 
+    public void moveTo(String next) { this.status = StatusMachine.appointment(status, next); }
+
     public Integer getTokenNumber() { return tokenNumber; }
     public void setTokenNumber(Integer tokenNumber) { this.tokenNumber = tokenNumber; }
 }

@@ -18,6 +18,7 @@ import java.util.stream.IntStream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 
+@org.springframework.context.annotation.Import(Containers.class)
 @SpringBootTest
 @org.springframework.test.annotation.DirtiesContext
 @AutoConfigureMockMvc

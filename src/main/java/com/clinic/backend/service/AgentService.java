@@ -34,7 +34,7 @@ public class AgentService {
                 try {
                     AppointmentRequest booking = new AppointmentRequest();
                     booking.setDoctorId(doctorId);
-                    appointmentService.bookAppointment(req.getPatientId(), booking);
+                    appointmentService.bookAppointment(req.getPatientId(), booking, null);
                     req.setStatus("BOOKED");
                 } catch (RuntimeException e) {
                     req.setStatus("FAILED");

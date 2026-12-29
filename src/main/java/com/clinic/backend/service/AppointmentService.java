@@ -7,7 +7,7 @@ import com.clinic.backend.security.AuthUser;
 import java.util.List;
 
 public interface AppointmentService {
-    Appointment bookAppointment(Long patientId, AppointmentRequest request);
+    Appointment bookAppointment(Long patientId, AppointmentRequest request, String idempotencyKey);
     List<Appointment> getMyAppointments(Long patientId);
     void cancelAppointment(AuthUser user, Long appointmentId);
     List<Appointment> getAllAppointments(Long doctorId);

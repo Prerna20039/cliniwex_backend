@@ -14,6 +14,7 @@ import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 
 /** Outbox row -> relay -> Redis -> listener -> WebSocket send. Needs Redis. */
+@org.springframework.context.annotation.Import(Containers.class)
 @SpringBootTest(properties = "app.events.transport=redis")
 @DirtiesContext
 class RedisDeliveryTests {

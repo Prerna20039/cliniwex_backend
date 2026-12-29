@@ -72,7 +72,10 @@ public class QueueServiceImpl implements QueueService {
             if ("IN_PROGRESS".equals(entry.getStatus())) {
                 throw conflict("Consultation is already in progress");
             }
-            entry.setStatus("CANCELLED");
+            if ("CANCELLED".equals(entry.getStatus())) {
+                return;
+            }
+            entry.moveTo("CANCELLED");
             queues.save(entry);
             Long patientId = appointments.findById(appointmentId)
                     .map(Appointment::getPatientId).orElse(null);
@@ -90,7 +93,7 @@ public class QueueServiceImpl implements QueueService {
         Queue next = queues
                 .findFirstByDoctorIdAndQueueDateAndStatusOrderByTokenNumberAsc(doctorId, today(), "WAITING")
                 .orElseThrow(() -> conflict("No waiting patients"));
-        next.setStatus("IN_PROGRESS");
+        next.moveTo("IN_PROGRESS");
         queues.save(next);
         outbox.add(doctorId, null);
         return next;
@@ -106,13 +109,13 @@ public class QueueServiceImpl implements QueueService {
         if (!"IN_PROGRESS".equals(entry.getStatus())) {
             throw conflict("Only the patient in consultation can be completed");
         }
-        entry.setStatus("DONE");
+        entry.moveTo("DONE");
         queues.save(entry);
 
         Long patientId = null;
         Appointment appointment = appointments.findById(entry.getAppointmentId()).orElse(null);
         if (appointment != null) {
-            appointment.setStatus("COMPLETED");
+            appointment.moveTo("COMPLETED");
             appointments.save(appointment);
             patientId = appointment.getPatientId();
         }

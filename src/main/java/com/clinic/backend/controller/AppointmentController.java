@@ -2,9 +2,6 @@ package com.clinic.backend.controller;
 
 import com.clinic.backend.dto.Patient.AppointmentRequest;
 import com.clinic.backend.entity.Appointment;
-import com.clinic.backend.entity.Doctor;
-import com.clinic.backend.exception.DuplicateAppointmentException;
-import com.clinic.backend.repository.DoctorRepository;
 import com.clinic.backend.service.AppointmentService;
 import com.clinic.backend.util.SecurityUtils;
 import com.clinic.backend.security.AuthUser;
@@ -21,29 +18,18 @@ import java.util.Map;
 public class AppointmentController {
 
     private final AppointmentService appointmentService;
-    private final DoctorRepository doctorRepository;
 
-    public AppointmentController(AppointmentService appointmentService,
-                                  DoctorRepository doctorRepository) {
+    public AppointmentController(AppointmentService appointmentService) {
         this.appointmentService = appointmentService;
-        this.doctorRepository = doctorRepository;
     }
 
     // Patient books for themself; the id comes from the token
     @PostMapping("/book")
-    public ResponseEntity<?> bookAppointment(@RequestBody AppointmentRequest request) {
-        Doctor doctor = doctorRepository.findById(request.getDoctorId())
-                .orElse(null);
-        if (doctor == null) {
-            return ResponseEntity.status(404).body(Map.of("success", false, "message", "Doctor not found"));
-        }
-        if (!Boolean.TRUE.equals(doctor.getIsLive())) {
-            return ResponseEntity.status(HttpStatus.CONFLICT)
-                    .body(Map.of("success", false, "message", "Doctor is not live. Cannot book appointment."));
-        }
-
-        Appointment appointment =
-                appointmentService.bookAppointment(SecurityUtils.currentUserId(), request);
+    public ResponseEntity<?> bookAppointment(
+            @RequestBody AppointmentRequest request,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey) {
+        Appointment appointment = appointmentService.bookAppointment(
+                SecurityUtils.currentUserId(), request, idempotencyKey);
 
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("success", true);

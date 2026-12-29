@@ -25,7 +25,7 @@ public class Queue {
     // Token numbers restart for each doctor every day
     private java.time.LocalDate queueDate;
 
-    // WAITING, IN_PROGRESS, DONE
+    // WAITING, IN_PROGRESS, DONE, CANCELLED (see StatusMachine)
     private String status;
 
     private final LocalDateTime createdAt;
@@ -73,6 +73,10 @@ public class Queue {
 
     public void setStatus(String status) {
         this.status = status;
+    }
+
+    public void moveTo(String next) {
+        this.status = StatusMachine.queue(status, next);
     }
 
     public LocalDateTime getCreatedAt() {

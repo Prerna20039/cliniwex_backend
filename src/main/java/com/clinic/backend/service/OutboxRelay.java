@@ -32,10 +32,13 @@ public class OutboxRelay {
                 "SELECT id, doctor_id, patient_id FROM outbox WHERE published_at IS NULL "
                         + "ORDER BY id LIMIT 100 FOR UPDATE SKIP LOCKED",
                 (rs, i) -> new Row(rs.getLong(1), rs.getLong(2), rs.getObject(3, Long.class)));
-        for (Row row : rows) {
-            bus.publish(new QueueChanged(row.doctorId(), row.patientId()));
-            jdbc.update("UPDATE outbox SET published_at = now() WHERE id = ?", row.id());
-        }
+        // Identical events collapse into one: each only says "recompute this queue"
+        rows.stream()
+                .map(row -> new QueueChanged(row.doctorId(), row.patientId()))
+                .distinct()
+                .forEach(bus::publish);
+        jdbc.batchUpdate("UPDATE outbox SET published_at = now() WHERE id = ?",
+                rows.stream().map(row -> new Object[] { row.id() }).toList());
     }
 
     @Scheduled(fixedDelay = 3_600_000)

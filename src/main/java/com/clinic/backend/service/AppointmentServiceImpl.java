@@ -3,6 +3,8 @@ package com.clinic.backend.service;
 import com.clinic.backend.dto.Patient.AppointmentRequest;
 import com.clinic.backend.entity.Appointment;
 import com.clinic.backend.exception.DuplicateAppointmentException;
+import com.clinic.backend.entity.Doctor;
+import com.clinic.backend.repository.DoctorRepository;
 import com.clinic.backend.repository.AppointmentRepository;
 import com.clinic.backend.security.AuthUser;
 import com.clinic.backend.security.Role;
@@ -24,11 +26,17 @@ public class AppointmentServiceImpl implements AppointmentService {
     private final QueueSessions sessions;
     private final QueueService queueService;
     private final Clock clock;
+    private final DoctorRepository doctors;
+    private final BookingKeys keys;
 
     public AppointmentServiceImpl(AppointmentRepository repo,
                                   QueueSessions sessions,
                                   QueueService queueService,
-                                  Clock clock) {
+                                  Clock clock,
+                                  DoctorRepository doctors,
+                                  BookingKeys keys) {
+        this.doctors = doctors;
+        this.keys = keys;
         this.repo = repo;
         this.sessions = sessions;
         this.queueService = queueService;
@@ -36,7 +44,24 @@ public class AppointmentServiceImpl implements AppointmentService {
     }
 
     @Override
-    public Appointment bookAppointment(Long patientId, AppointmentRequest request) {
+    @Transactional
+    public Appointment bookAppointment(Long patientId, AppointmentRequest request, String idempotencyKey) {
+        if (request.getDoctorId() == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "doctorId is required");
+        }
+        // A retry gets the original result, even if the doctor has gone offline since
+        if (idempotencyKey != null) {
+            var earlier = keys.claim(patientId, idempotencyKey, request.getDoctorId());
+            if (earlier.isPresent()) {
+                return repo.findById(earlier.get()).orElseThrow(AppointmentServiceImpl::notFound);
+            }
+        }
+        Doctor doctor = doctors.findById(request.getDoctorId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Doctor not found"));
+        if (!Boolean.TRUE.equals(doctor.getIsLive())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Doctor is not live. Cannot book appointment.");
+        }
+
         // Date and time come from the server: appointments are for today only
         LocalDate today = LocalDate.now(clock);
         if (repo.existsByPatientIdAndAppointmentDateAndStatusNot(patientId, today, "CANCELLED")) {
@@ -50,7 +75,11 @@ public class AppointmentServiceImpl implements AppointmentService {
         appointment.setAppointmentTime(LocalTime.now(clock).truncatedTo(ChronoUnit.SECONDS));
         appointment.setStatus("PENDING");
         // The token is assigned only when the doctor accepts
-        return repo.save(appointment);
+        Appointment saved = repo.save(appointment);
+        if (idempotencyKey != null) {
+            keys.complete(patientId, idempotencyKey, saved.getAppointmentId());
+        }
+        return saved;
     }
 
     @Override
@@ -62,11 +91,12 @@ public class AppointmentServiceImpl implements AppointmentService {
                 .filter(a -> user.id().equals(
                         user.role() == Role.PATIENT ? a.getPatientId() : a.getDoctorId()))
                 .orElseThrow(AppointmentServiceImpl::notFound);
-        if ("COMPLETED".equals(appointment.getStatus())) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Appointment is already completed");
+        // Cancelling twice is a harmless retry
+        if ("CANCELLED".equals(appointment.getStatus())) {
+            return;
         }
         queueService.remove(appointmentId);
-        appointment.setStatus("CANCELLED");
+        appointment.moveTo("CANCELLED");
         repo.save(appointment);
     }
 
@@ -105,7 +135,7 @@ public class AppointmentServiceImpl implements AppointmentService {
             }
             appt.setTokenNumber(queueService.enqueue(appt));
         }
-        appt.setStatus(status);
+        appt.moveTo(status);
         return repo.save(appt);
     }
 
