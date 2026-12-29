@@ -1,3 +1,5 @@
+import WebSocket from 'ws';
+
 // Patient listens on instance 1, doctor acts on instance 2. Needs Node 22+.
 const A = 'http://localhost:8081'
 const B = 'http://localhost:8082'
