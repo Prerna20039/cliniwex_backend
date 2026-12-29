@@ -6,7 +6,6 @@ import com.clinic.backend.entity.Appointment;
 import com.clinic.backend.entity.Queue;
 import com.clinic.backend.repository.AppointmentRepository;
 import com.clinic.backend.repository.QueueRepository;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -24,18 +23,18 @@ public class QueueServiceImpl implements QueueService {
     private final QueueRepository queues;
     private final AppointmentRepository appointments;
     private final QueueSessions sessions;
-    private final ApplicationEventPublisher events;
+    private final QueueOutbox outbox;
     private final Clock clock;
 
     public QueueServiceImpl(QueueRepository queues,
                             AppointmentRepository appointments,
                             QueueSessions sessions,
-                            ApplicationEventPublisher events,
+                            QueueOutbox outbox,
                             Clock clock) {
         this.queues = queues;
         this.appointments = appointments;
         this.sessions = sessions;
-        this.events = events;
+        this.outbox = outbox;
         this.clock = clock;
     }
 
@@ -60,7 +59,7 @@ public class QueueServiceImpl implements QueueService {
         entry.setStatus("WAITING");
         queues.save(entry);
 
-        events.publishEvent(new QueueChanged(doctorId, null));
+        outbox.add(doctorId, null);
         return token;
     }
 
@@ -77,7 +76,7 @@ public class QueueServiceImpl implements QueueService {
             queues.save(entry);
             Long patientId = appointments.findById(appointmentId)
                     .map(Appointment::getPatientId).orElse(null);
-            events.publishEvent(new QueueChanged(entry.getDoctorId(), patientId));
+            outbox.add(entry.getDoctorId(), patientId);
         });
     }
 
@@ -93,7 +92,7 @@ public class QueueServiceImpl implements QueueService {
                 .orElseThrow(() -> conflict("No waiting patients"));
         next.setStatus("IN_PROGRESS");
         queues.save(next);
-        events.publishEvent(new QueueChanged(doctorId, null));
+        outbox.add(doctorId, null);
         return next;
     }
 
@@ -117,7 +116,7 @@ public class QueueServiceImpl implements QueueService {
             appointments.save(appointment);
             patientId = appointment.getPatientId();
         }
-        events.publishEvent(new QueueChanged(doctorId, patientId));
+        outbox.add(doctorId, patientId);
         return entry;
     }
 

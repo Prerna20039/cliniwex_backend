@@ -1,0 +1,46 @@
+
+x-app: &app
+  build: .
+  environment:
+    PGHOST: postgres
+    PGPORT: 5432
+    PGDATABASE: clinicdb
+    PGUSER: postgres
+    PGPASSWORD: ${DB_PASSWORD:-postgres}
+    JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+    EVENTS_TRANSPORT: redis
+    REDIS_URL: redis://redis:6379
+    CORS_ORIGINS: http://localhost:3000
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_started
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
+      POSTGRES_DB: clinicdb
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "clinicdb"]
+      interval: 3s
+      retries: 20
+
+  redis:
+    image: redis:7
+
+  app1:
+    <<: *app
+    ports: ["8081:8080"]
+
+  app2:
+    <<: *app
+    ports: ["8082:8080"]
+
+  nginx:
+    image: nginx:1.27
+    volumes: ["./deploy/nginx.conf:/etc/nginx/nginx.conf:ro"]
+    ports: ["8080:80"]
+    depends_on: [app1, app2]

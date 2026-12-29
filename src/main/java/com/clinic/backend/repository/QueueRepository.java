@@ -2,9 +2,6 @@ package com.clinic.backend.repository;
 
 import com.clinic.backend.entity.Queue;
 import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Modifying;
-import org.springframework.data.jpa.repository.Query;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.util.List;
@@ -30,12 +27,4 @@ public interface QueueRepository extends JpaRepository<Queue, Long> {
 
     long countByDoctorIdAndQueueDateAndStatusAndTokenNumberLessThan(
             Long doctorId, LocalDate date, String status, Integer tokenNumber);
-
-    @Modifying
-    @Transactional
-    @Query(value = """
-        DELETE FROM queue
-        WHERE created_at < NOW() - INTERVAL '90 days'
-    """, nativeQuery = true)
-    int deleteQueueOlderThan90Days();
 }

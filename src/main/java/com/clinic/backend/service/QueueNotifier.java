@@ -3,9 +3,7 @@ package com.clinic.backend.service;
 import com.clinic.backend.repository.AppointmentRepository;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.event.TransactionalEventListener;
 
 import java.util.LinkedHashSet;
 import java.util.Set;
@@ -25,9 +23,9 @@ public class QueueNotifier {
         this.messaging = messaging;
     }
 
-    @TransactionalEventListener
-    @Transactional(propagation = Propagation.REQUIRES_NEW, readOnly = true)
-    public void onQueueChanged(QueueChanged event) {
+    /** Sends each affected patient on this instance a fresh snapshot from the database. */
+    @Transactional(readOnly = true)
+    public void push(QueueChanged event) {
         Set<Long> patients = new LinkedHashSet<>();
         queueService.getQueue(event.doctorId()).forEach(entry ->
                 appointments.findById(entry.getAppointmentId())
