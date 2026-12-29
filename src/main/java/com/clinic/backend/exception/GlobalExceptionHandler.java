@@ -30,7 +30,7 @@ public class GlobalExceptionHandler {
     // Fallback: catches database unique constraint violation
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<?> handleDataIntegrity(DataIntegrityViolationException e) {
-        if (e.getMessage() != null && e.getMessage().contains("uk_patient_date")) {
+        if (e.getMessage() != null && e.getMessage().contains("uq_appointment_active_per_day")) {
             return error(409, "You already have an appointment on this date");
         }
         if (e.getMessage() != null && e.getMessage().contains("uq_agent_one_pending")) {

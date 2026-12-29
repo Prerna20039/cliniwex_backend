@@ -4,7 +4,6 @@ import com.clinic.backend.dto.Patient.AppointmentRequest;
 import com.clinic.backend.entity.Appointment;
 import com.clinic.backend.exception.DuplicateAppointmentException;
 import com.clinic.backend.repository.AppointmentRepository;
-import com.clinic.backend.repository.DoctorRepository;
 import com.clinic.backend.security.AuthUser;
 import com.clinic.backend.security.Role;
 import org.springframework.http.HttpStatus;
@@ -22,16 +21,16 @@ import java.util.List;
 public class AppointmentServiceImpl implements AppointmentService {
 
     private final AppointmentRepository repo;
-    private final DoctorRepository doctors;
+    private final QueueSessions sessions;
     private final QueueService queueService;
     private final Clock clock;
 
     public AppointmentServiceImpl(AppointmentRepository repo,
-                                  DoctorRepository doctors,
+                                  QueueSessions sessions,
                                   QueueService queueService,
                                   Clock clock) {
         this.repo = repo;
-        this.doctors = doctors;
+        this.sessions = sessions;
         this.queueService = queueService;
         this.clock = clock;
     }
@@ -40,7 +39,7 @@ public class AppointmentServiceImpl implements AppointmentService {
     public Appointment bookAppointment(Long patientId, AppointmentRequest request) {
         // Date and time come from the server: appointments are for today only
         LocalDate today = LocalDate.now(clock);
-        if (repo.existsByPatientIdAndAppointmentDate(patientId, today)) {
+        if (repo.existsByPatientIdAndAppointmentDateAndStatusNot(patientId, today, "CANCELLED")) {
             throw new DuplicateAppointmentException("You already have an appointment on " + today);
         }
 
@@ -57,6 +56,8 @@ public class AppointmentServiceImpl implements AppointmentService {
     @Override
     @Transactional
     public void cancelAppointment(AuthUser user, Long appointmentId) {
+        // Lock before reading, so accept and "call next" cannot change the row underneath us
+        sessions.lockForAppointment(appointmentId);
         Appointment appointment = repo.findById(appointmentId)
                 .filter(a -> user.id().equals(
                         user.role() == Role.PATIENT ? a.getPatientId() : a.getDoctorId()))
@@ -91,7 +92,7 @@ public class AppointmentServiceImpl implements AppointmentService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Status must be ACCEPTED or CANCELLED");
         }
         // Lock first, so a double click cannot accept the same request twice
-        doctors.lockById(doctorId).orElseThrow(AppointmentServiceImpl::notFound);
+        sessions.lockForAppointment(appointmentId);
         Appointment appt = repo.findById(appointmentId)
                 .filter(a -> doctorId.equals(a.getDoctorId()))
                 .orElseThrow(AppointmentServiceImpl::notFound);

@@ -5,7 +5,6 @@ import com.clinic.backend.dto.Patient.StatsResponse;
 import com.clinic.backend.entity.Appointment;
 import com.clinic.backend.entity.Queue;
 import com.clinic.backend.repository.AppointmentRepository;
-import com.clinic.backend.repository.DoctorRepository;
 import com.clinic.backend.repository.QueueRepository;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
@@ -24,18 +23,18 @@ public class QueueServiceImpl implements QueueService {
 
     private final QueueRepository queues;
     private final AppointmentRepository appointments;
-    private final DoctorRepository doctors;
+    private final QueueSessions sessions;
     private final ApplicationEventPublisher events;
     private final Clock clock;
 
     public QueueServiceImpl(QueueRepository queues,
                             AppointmentRepository appointments,
-                            DoctorRepository doctors,
+                            QueueSessions sessions,
                             ApplicationEventPublisher events,
                             Clock clock) {
         this.queues = queues;
         this.appointments = appointments;
-        this.doctors = doctors;
+        this.sessions = sessions;
         this.events = events;
         this.clock = clock;
     }
@@ -50,15 +49,13 @@ public class QueueServiceImpl implements QueueService {
     @Transactional
     public int enqueue(Appointment appointment) {
         Long doctorId = appointment.getDoctorId();
-        lock(doctorId);
-        int token = queues.findFirstByDoctorIdAndQueueDateOrderByTokenNumberDesc(doctorId, today())
-                .map(q -> q.getTokenNumber() + 1)
-                .orElse(1);
+        LocalDate date = appointment.getAppointmentDate();
+        int token = sessions.nextToken(doctorId, date);
 
         Queue entry = new Queue();
         entry.setAppointmentId(appointment.getAppointmentId());
         entry.setDoctorId(doctorId);
-        entry.setQueueDate(today());
+        entry.setQueueDate(date);
         entry.setTokenNumber(token);
         entry.setStatus("WAITING");
         queues.save(entry);
@@ -70,8 +67,9 @@ public class QueueServiceImpl implements QueueService {
     @Override
     @Transactional
     public void remove(Long appointmentId) {
+        // Reentrant if the caller already holds it; the entry is read only after the lock
+        sessions.lockForAppointment(appointmentId);
         queues.findByAppointmentId(appointmentId).ifPresent(entry -> {
-            lock(entry.getDoctorId());
             if ("IN_PROGRESS".equals(entry.getStatus())) {
                 throw conflict("Consultation is already in progress");
             }
@@ -86,7 +84,7 @@ public class QueueServiceImpl implements QueueService {
     @Override
     @Transactional
     public Queue callNextPatient(Long doctorId) {
-        lock(doctorId);
+        sessions.lock(doctorId, today());
         if (queues.countByDoctorIdAndQueueDateAndStatus(doctorId, today(), "IN_PROGRESS") > 0) {
             throw conflict("Already a patient in consultation");
         }
@@ -102,7 +100,7 @@ public class QueueServiceImpl implements QueueService {
     @Override
     @Transactional
     public Queue completeConsultation(Long doctorId, Long queueId) {
-        lock(doctorId);
+        sessions.lockForQueueEntry(queueId);
         Queue entry = queues.findById(queueId)
                 .filter(q -> doctorId.equals(q.getDoctorId()))
                 .orElseThrow(() -> notFound("Queue entry not found"));
@@ -145,7 +143,7 @@ public class QueueServiceImpl implements QueueService {
     @Override
     public StatsResponse getPatientStats(Long patientId) {
         StatsResponse response = new StatsResponse();
-        appointments.findByPatientIdAndAppointmentDate(patientId, today())
+        appointments.findByPatientIdAndAppointmentDateAndStatusNot(patientId, today(), "CANCELLED")
                 .filter(a -> "ACCEPTED".equals(a.getStatus()))
                 .flatMap(a -> queues.findByAppointmentId(a.getAppointmentId()))
                 .ifPresent(entry -> {
@@ -173,10 +171,6 @@ public class QueueServiceImpl implements QueueService {
                 .findFirstByDoctorIdAndQueueDateAndStatusOrderByTokenNumberAsc(doctorId, today(), "IN_PROGRESS")
                 .map(Queue::getTokenNumber)
                 .orElse(0);
-    }
-
-    private void lock(Long doctorId) {
-        doctors.lockById(doctorId).orElseThrow(() -> notFound("Doctor not found"));
     }
 
     private LocalDate today() {

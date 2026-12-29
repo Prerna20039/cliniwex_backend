@@ -14,7 +14,7 @@ public interface AppointmentRepository
         extends JpaRepository<Appointment, Long> {
 
    // Check if patient already has appointment on this date
-    boolean existsByPatientIdAndAppointmentDate(Long patientId, LocalDate appointmentDate);
+    boolean existsByPatientIdAndAppointmentDateAndStatusNot(Long patientId, LocalDate appointmentDate, String status);
 
     // Get all appointments of a doctor
     List<Appointment> findByDoctorId(Long doctorId);
@@ -31,7 +31,7 @@ public interface AppointmentRepository
 
     long countByDoctorIdAndStatus(Long doctorId, String status);
 
-    Optional<Appointment> findByPatientIdAndAppointmentDate(Long patientId, LocalDate appointmentDate);
+    Optional<Appointment> findByPatientIdAndAppointmentDateAndStatusNot(Long patientId, LocalDate appointmentDate, String status);
 
     long countByDoctorIdAndAppointmentDate(
             Long doctorId,

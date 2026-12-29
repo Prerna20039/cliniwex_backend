@@ -78,7 +78,77 @@ class SecurityAndQueueTests {
         }
     }
 
+    @Test
+    void patientCanRebookAfterCancelling() throws Exception {
+        Account doctor = doctor();
+        goLive(doctor);
+        Account patient = patient();
+        long first = book(patient, doctor);
+        assertEquals(1, accept(doctor, first));
+        assertEquals(200, status(cancel(first), patient.token()));
+        // The cancelled token is not reused
+        assertEquals(2, accept(doctor, book(patient, doctor)));
+    }
+
+    @Test
+    void cancelRacingAcceptNeverLeavesAGhostInTheQueue() throws Exception {
+        Account doctor = doctor();
+        goLive(doctor);
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            for (int i = 0; i < 20; i++) {
+                Account patient = patient();
+                long id = book(patient, doctor);
+                var accept = pool.submit(() -> status(body(put("/api/doctors/appointments/" + id + "/status"),
+                        "{\"status\":\"ACCEPTED\"}"), doctor.token()));
+                var cancel = pool.submit(() -> status(cancel(id), patient.token()));
+                accept.get();
+                assertEquals(200, cancel.get());
+                assertEquals("CANCELLED", appointmentStatus(patient));
+                assertEquals(0, ok(get("/api/doctors/queue"), doctor.token()).size());
+            }
+        } finally {
+            pool.shutdown();
+        }
+    }
+
+    @Test
+    void cancelRacingCallNextLetsExactlyOneWin() throws Exception {
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            for (int i = 0; i < 20; i++) {
+                Account doctor = doctor();
+                goLive(doctor);
+                Account patient = patient();
+                long id = book(patient, doctor);
+                accept(doctor, id);
+                var call = pool.submit(() -> status(put("/api/doctors/queue/call-next"), doctor.token()));
+                var cancel = pool.submit(() -> status(cancel(id), patient.token()));
+                int called = call.get();
+                int cancelled = cancel.get();
+                if (called == 200) {
+                    assertEquals(409, cancelled);
+                    assertEquals("ACCEPTED", appointmentStatus(patient));
+                } else {
+                    assertEquals(409, called);
+                    assertEquals(200, cancelled);
+                    assertEquals("CANCELLED", appointmentStatus(patient));
+                }
+            }
+        } finally {
+            pool.shutdown();
+        }
+    }
+
     // ---- helpers ----
+
+    private static MockHttpServletRequestBuilder cancel(long appointment) {
+        return put("/api/appointments/" + appointment + "/cancel");
+    }
+
+    private String appointmentStatus(Account patient) throws Exception {
+        return ok(get("/api/appointments/my"), patient.token()).get(0).get("status").asText();
+    }
 
     private static String email() {
         return UUID.randomUUID() + "@test.local";
