@@ -18,7 +18,7 @@ import java.util.List;
 @Service
 public class QueueServiceImpl implements QueueService {
 
-    private static final int MINUTES_PER_PATIENT = 10;
+    static final int MINUTES_PER_PATIENT = 10;
 
     private final QueueRepository queues;
     private final AppointmentRepository appointments;
